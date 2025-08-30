@@ -45,7 +45,7 @@ const WeatherChatInterface = () => {
   const API_ENDPOINT = "https://millions-screeching-vultur.mastra.cloud/api/agents/weatherAgent/stream";
   
   // API Key
-  const API_KEY = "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";
+  const API_KEY = "";
   
   // Color mode values
   const bgColor = useColorModeValue('gray.50', 'gray.900');
