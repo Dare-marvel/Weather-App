@@ -38,10 +38,14 @@ const WeatherChatInterface = () => {
   const inputRef = useRef(null);
   const toast = useToast();
   
-  // Replace this with your actual college roll number
-  const THREAD_ID = "2021300101";
+  // Your college roll number
+  const THREAD_ID = "2021300111";
   
-  const API_ENDPOINT = "https://brief-thousands-sunset-9fcb1c78-485f-4967-ac04-2759a8fa1462.mastra.cloud/api/agents/weatherAgent/stream";
+  // Updated API endpoint
+  const API_ENDPOINT = "https://millions-screeching-vultur.mastra.cloud/api/agents/weatherAgent/stream";
+  
+  // API Key
+  const API_KEY = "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";
   
   // Color mode values
   const bgColor = useColorModeValue('gray.50', 'gray.900');
@@ -59,7 +63,69 @@ const WeatherChatInterface = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
-  // Handle API call to weather agent
+  // Parse streaming response and extract clean text
+  const parseStreamingResponse = (rawChunk) => {
+    // Split by lines and process each line
+    const lines = rawChunk.split('\n');
+    let cleanText = '';
+    
+    for (const line of lines) {
+      const trimmedLine = line.trim();
+      if (!trimmedLine) continue;
+      
+      // Handle different types of streaming data
+      if (trimmedLine.startsWith('0:"') && trimmedLine.endsWith('"')) {
+        // Extract token content between quotes
+        const token = trimmedLine.slice(3, -1);
+        cleanText += token;
+      } else if (trimmedLine.startsWith('f:') || 
+                 trimmedLine.startsWith('9:') || 
+                 trimmedLine.startsWith('a:') || 
+                 trimmedLine.startsWith('e:') || 
+                 trimmedLine.startsWith('d:')) {
+        // Skip metadata lines
+        continue;
+      } else if (trimmedLine.includes('"') && !trimmedLine.startsWith('0:')) {
+        // Try to extract any quoted content
+        const matches = trimmedLine.match(/"([^"]*)"/g);
+        if (matches) {
+          for (const match of matches) {
+            const content = match.slice(1, -1);
+            if (content && !content.includes(':') && !content.includes('{')) {
+              cleanText += content;
+            }
+          }
+        }
+      }
+    }
+    
+    return cleanText;
+  };
+
+  // Format weather response for better readability
+  const formatWeatherResponse = (text) => {
+    if (!text) return text;
+    
+    // Clean up any remaining artifacts
+    let formatted = text.replace(/\s+/g, ' ').trim();
+    
+    // Convert \n escape sequences to actual line breaks
+    formatted = formatted.replace(/\\n/g, '\n');
+    
+    // Add proper spacing around temperature symbols
+    formatted = formatted.replace(/(\d+)°C/g, '$1°C');
+    
+    // Ensure proper line breaks for weather data
+    formatted = formatted.replace(/- /g, '\n• ');
+    
+    // Clean up any double spaces
+    formatted = formatted.replace(/\s{2,}/g, ' ');
+    
+    // Ensure there's proper spacing around bullet points
+    formatted = formatted.replace(/\n•/g, '\n• ');
+    
+    return formatted.trim();
+  };
   const sendMessage = async (userMessage) => {
     if (!userMessage.trim()) return;
 
@@ -76,14 +142,28 @@ const WeatherChatInterface = () => {
     setError(null);
 
     try {
+      console.log('Sending request to:', API_ENDPOINT);
+      console.log('Request payload:', {
+        messages: [{ role: "user", content: userMessage }],
+        runId: "weatherAgent",
+        maxRetries: 2,
+        maxSteps: 5,
+        temperature: 0.5,
+        topP: 1,
+        runtimeContext: {},
+        threadId: THREAD_ID,
+        resourceId: "weatherAgent"
+      });
+
       const response = await fetch(API_ENDPOINT, {
         method: 'POST',
         headers: {
+          'x-mastra-dev-playground': 'true',
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${API_KEY}`,
           'Accept': '*/*',
           'Accept-Language': 'en-GB,en-US;q=0.9,en;q=0.8,fr;q=0.7',
-          'Connection': 'keep-alive',
-          'Content-Type': 'application/json',
-          'x-mastra-dev-playground': 'true'
+          'Connection': 'keep-alive'
         },
         body: JSON.stringify({
           messages: [
@@ -103,15 +183,19 @@ const WeatherChatInterface = () => {
         })
       });
 
+      console.log('Response status:', response.status);
+      console.log('Response headers:', Object.fromEntries(response.headers));
+
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+        const errorText = await response.text();
+        console.log('Error response body:', errorText);
+        throw new Error(`HTTP error! status: ${response.status}, message: ${errorText}`);
       }
 
-      // Handle streaming response
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let agentResponse = '';
-      
+      // Check if response is streaming
+      const contentType = response.headers.get('content-type');
+      console.log('Content-Type:', contentType);
+
       const agentMessage = {
         id: Date.now() + 1,
         role: 'agent',
@@ -122,18 +206,78 @@ const WeatherChatInterface = () => {
       
       setMessages(prev => [...prev, agentMessage]);
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+      // Handle streaming response
+      if (response.body && response.body.getReader) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let rawResponse = '';
+        let cleanResponse = '';
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            
+            const chunk = decoder.decode(value, { stream: true });
+            console.log('Raw chunk received:', chunk);
+            
+            rawResponse += chunk;
+            
+            // Parse and clean the chunk
+            const cleanChunk = parseStreamingResponse(chunk);
+            if (cleanChunk) {
+              cleanResponse += cleanChunk;
+              
+              // Format the response for better display
+              const formattedResponse = formatWeatherResponse(cleanResponse);
+              
+              // Update the agent message with cleaned content
+              setMessages(prev => 
+                prev.map(msg => 
+                  msg.id === agentMessage.id 
+                    ? { ...msg, content: formattedResponse }
+                    : msg
+                )
+              );
+            }
+          }
+          
+          // Final formatting pass
+          const finalFormatted = formatWeatherResponse(cleanResponse);
+          setMessages(prev => 
+            prev.map(msg => 
+              msg.id === agentMessage.id 
+                ? { ...msg, content: finalFormatted }
+                : msg
+            )
+          );
+          
+        } catch (streamError) {
+          console.error('Streaming error:', streamError);
+          // If streaming fails, try to parse the accumulated raw response
+          const cleanFallback = parseStreamingResponse(rawResponse);
+          const formattedFallback = formatWeatherResponse(cleanFallback);
+          
+          setMessages(prev => 
+            prev.map(msg => 
+              msg.id === agentMessage.id 
+                ? { ...msg, content: formattedFallback || 'Error processing weather data. Please try again.' }
+                : msg
+            )
+          );
+        }
+      } else {
+        // Fallback for non-streaming response
+        const responseText = await response.text();
+        console.log('Non-streaming response:', responseText);
         
-        const chunk = decoder.decode(value);
-        agentResponse += chunk;
+        const cleanText = parseStreamingResponse(responseText);
+        const formattedText = formatWeatherResponse(cleanText);
         
-        // Update the agent message with streaming content
         setMessages(prev => 
           prev.map(msg => 
             msg.id === agentMessage.id 
-              ? { ...msg, content: agentResponse }
+              ? { ...msg, content: formattedText || responseText }
               : msg
           )
         );
@@ -150,12 +294,14 @@ const WeatherChatInterface = () => {
 
     } catch (err) {
       console.error('Error sending message:', err);
-      setError(err.message);
+      setError(`Failed to connect to weather agent: ${err.message}`);
       toast({
-        title: "Error",
-        description: "Failed to send message. Please try again.",
+        title: "Connection Error",
+        description: err.message.includes('404') 
+          ? "Weather agent endpoint not found. Please check the API URL."
+          : "Could not connect to the weather agent. Please try again.",
         status: "error",
-        duration: 5000,
+        duration: 8000,
         isClosable: true,
       });
     } finally {
@@ -218,7 +364,7 @@ const WeatherChatInterface = () => {
             borderTopRightRadius={isUser ? 'sm' : 'lg'}
             position="relative"
           >
-            <Text fontSize="sm" lineHeight="1.5">
+            <Text fontSize="sm" lineHeight="1.5" whiteSpace="pre-line">
               {message.content || (message.isStreaming ? '' : 'No response received')}
             </Text>
             {message.isStreaming && (
